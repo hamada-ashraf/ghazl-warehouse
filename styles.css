@@ -164,3 +164,16 @@ td.num{font-variant-numeric:tabular-nums;font-weight:600}
   .permit{box-shadow:none;margin:0;width:210mm;min-height:297mm;page-break-after:always}
   .permit table,.permit th,.permit td{background:#fff!important;color:#000!important}
 }
+
+@media print{
+  body{background:#fff}
+  .side,.topbar,.tabs,.no-print,.btn{display:none!important}
+  .shell{display:block}
+  .main{width:100%}
+  .content{padding:0;max-width:none}
+  .card{box-shadow:none;border:1px solid #bbb;break-inside:avoid;margin-bottom:10px}
+  .grid{display:block}
+  .kpi{break-inside:avoid;margin-bottom:8px}
+  table{font-size:11px}
+  th,td{padding:5px 7px}
+}
