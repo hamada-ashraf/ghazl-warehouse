@@ -8,8 +8,13 @@
   var TYPES = {
     cotton: { key: 'cotton', prefix: 'Y', label: 'قطن خام' },
     yarn: { key: 'yarn', prefix: 'G', label: 'غزل' },
-    fabric: { key: 'fabric', prefix: 'F', label: 'تام' }
+    fabric: { key: 'fabric', prefix: 'F', label: 'تام' },
+    parts: { key: 'parts', prefix: 'P', label: 'قطع غيار' },
+    dye: { key: 'dye', prefix: 'D', label: 'أصباغ وكيماويات' },
+    wip: { key: 'wip', prefix: 'W', label: 'تحت التشغيل' },
+    waste: { key: 'waste', prefix: 'S', label: 'هوالك' }
   };
+  var TYPE_ORDER = ['cotton', 'yarn', 'fabric', 'parts', 'dye', 'wip', 'waste'];
   var UNITS = ['كجم', 'عدد', 'متر'];
 
   /* ---------- sha256 (للتحقق من كلمة السر) ---------- */
@@ -73,8 +78,8 @@
     return {
       version: 1,
       meta: { company: company || 'مصنع غزل ونسيج', createdAt: nowIso() },
-      users: [], warehouses: [], items: [], receipts: [], requests: [], movements: [],
-      counters: { Y: 0, G: 0, F: 0, req: 0, permit: 0, receipt: 0, item: 0 }
+      users: [], warehouses: [], items: [], receipts: [], requests: [], movements: [], stocktakes: [],
+      counters: { Y: 0, G: 0, F: 0, P: 0, D: 0, W: 0, S: 0, req: 0, permit: 0, receipt: 0, item: 0, stocktake: 0 }
     };
   }
 
@@ -327,6 +332,50 @@
     return (Math.round(n) === n ? String(n) : n.toFixed(2));
   }
 
+  /* ---------- الجرد ---------- */
+  function createStocktake(db, user, st) {
+    if (!user) fail('لازم تسجل دخول');
+    var wh = whById(db, st.warehouseId);
+    if (!wh) fail('اختر المخزن');
+    if (!canUseWarehouse(db, user, wh.id)) fail('مش مسموح لك تجرد المخزن ده');
+    var lines = [], diffs = 0;
+    (st.lines || []).forEach(function (l) {
+      var item = itemById(db, l.itemId);
+      if (!item || item.type !== wh.type) return;
+      if (l.actual === '' || l.actual == null || isNaN(Number(l.actual))) return;
+      var book = balance(db, item.id, wh.id);
+      var actual = round2(Number(l.actual));
+      if (actual < 0) fail('الكمية الفعلية مش ممكن تكون بالسالب');
+      var diff = round2(actual - book);
+      lines.push({ itemId: item.id, itemName: item.name, itemCode: item.code, unit: item.unit, book: book, actual: actual, diff: diff });
+      if (diff !== 0) diffs++;
+    });
+    if (!lines.length) fail('مفيش أصناف متسجلة في الجرد');
+    db.counters.stocktake = (db.counters.stocktake || 0) + 1;
+    var doc = {
+      id: uid('st'), no: 'ST-' + pad(db.counters.stocktake, 4), warehouseId: wh.id,
+      date: st.date || nowIso(), userId: user.id, userName: user.name,
+      note: (st.note || '').trim(), lines: lines, diffs: diffs, createdAt: nowIso()
+    };
+    db.stocktakes.push(doc);
+    lines.forEach(function (l) {
+      if (l.diff === 0) return;
+      db.movements.push({
+        id: uid('m'), itemId: l.itemId, warehouseId: wh.id, kind: l.diff > 0 ? 'in' : 'out',
+        qty: Math.abs(l.diff), refType: 'stocktake', refId: doc.id, refNo: doc.no,
+        userId: user.id, userName: user.name, ts: doc.date,
+        note: 'تسوية جرد — الدفتري ' + fmtQty(l.book) + ' / الفعلي ' + fmtQty(l.actual)
+      });
+    });
+    return doc;
+  }
+
+  function stocktakesFor(db, user) {
+    var list = db.stocktakes.slice();
+    if (user.role !== 'admin') list = list.filter(function (s) { return canUseWarehouse(db, user, s.warehouseId); });
+    return list.sort(function (a, b) { return a.createdAt < b.createdAt ? 1 : -1; });
+  }
+
   return {
     TYPES: TYPES, UNITS: UNITS,
     newDb: newDb, uid: uid, round2: round2, fmtQty: fmtQty, pad: pad,
@@ -337,6 +386,7 @@
     balance: balance, itemBalances: itemBalances, movementsOf: movementsOf, warehouseTotals: warehouseTotals,
     receive: receive, receiptsFor: receiptsFor,
     createRequest: createRequest, requestById: requestById, approveRequest: approveRequest,
-    rejectRequest: rejectRequest, requestsFor: requestsFor, pendingCount: pendingCount
+    rejectRequest: rejectRequest, requestsFor: requestsFor, pendingCount: pendingCount,
+    createStocktake: createStocktake, stocktakesFor: stocktakesFor, TYPE_ORDER: TYPE_ORDER
   };
 });
