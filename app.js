@@ -9,29 +9,58 @@
   /* ---------- التخزين ---------- */
   var Store = (function () {
     var cfg = window.GHAZL_CLOUD || null;
-    var cloud = !!(cfg && cfg.url && cfg.key);
-    var base = cloud ? cfg.url.replace(/\/$/, '') + '/rest/v1/ghazl_rows' : '/api/rows';
+    var remote = !!(cfg && cfg.url && cfg.key);
+    var base = remote ? cfg.url.replace(/\/$/, '') + '/v2/pipeline' : '/api/rows';
     function headers() {
       var h = { 'Content-Type': 'application/json' };
-      if (cloud) { h['apikey'] = cfg.key; h['Authorization'] = 'Bearer ' + cfg.key; }
+      if (remote) h['Authorization'] = 'Bearer ' + cfg.key;
       return h;
     }
+    async function sql(statements) {
+      var res = await fetch(base, { method: 'POST', headers: headers(), body: JSON.stringify({ requests: statements.concat([{ type: 'close' }]) }) });
+      if (!res.ok) throw new Error('تعذر الاتصال بقاعدة البيانات (' + res.status + ')');
+      var j = await res.json();
+      return j.results || [];
+    }
+    function cell(c) { return c == null ? null : (c.value == null ? null : c.value); }
     return {
-      mode: cloud ? 'cloud' : 'local',
+      mode: remote ? 'turso' : 'local',
       pullAll: async function () {
-        var res = await fetch(base + (cloud ? '?select=id,kind,data' : ''), { headers: headers(), cache: 'no-store' });
-        if (!res.ok) throw new Error('تعذر الاتصال بقاعدة البيانات (' + res.status + ')');
-        var rows = await res.json();
-        return Array.isArray(rows) ? rows : [];
+        if (!remote) {
+          var r = await fetch(base, { headers: headers(), cache: 'no-store' });
+          if (!r.ok) throw new Error('تعذر الاتصال بقاعدة البيانات (' + r.status + ')');
+          var rows = await r.json();
+          return Array.isArray(rows) ? rows : [];
+        }
+        var out = await sql([{ type: 'execute', stmt: { sql: 'select id, kind, data from ghazl_rows' } }]);
+        var first = out[0];
+        if (!first || first.type !== 'ok') throw new Error('تعذر قراءة البيانات من القاعدة');
+        var res = first.response.result;
+        return (res.rows || []).map(function (row) {
+          return { id: cell(row[0]), kind: cell(row[1]), data: JSON.parse(cell(row[2]) || '{}') };
+        });
       },
       push: async function (rows) {
         if (!rows.length) return;
-        var res = await fetch(base, {
-          method: 'POST',
-          headers: Object.assign(headers(), { 'Prefer': 'resolution=merge-duplicates,return=minimal' }),
-          body: JSON.stringify(rows)
-        });
-        if (!res.ok) throw new Error('تعذر حفظ البيانات (' + res.status + ')');
+        if (!remote) {
+          var r = await fetch(base, { method: 'POST', headers: headers(), body: JSON.stringify(rows) });
+          if (!r.ok) throw new Error('تعذر حفظ البيانات (' + r.status + ')');
+          return;
+        }
+        for (var i = 0; i < rows.length; i += 40) {
+          var chunk = rows.slice(i, i + 40).map(function (row) {
+            return {
+              type: 'execute',
+              stmt: {
+                sql: 'insert into ghazl_rows (id, kind, data, updated_at) values (?, ?, ?, ?) on conflict(id) do update set kind=excluded.kind, data=excluded.data, updated_at=excluded.updated_at',
+                args: [{ type: 'text', value: row.id }, { type: 'text', value: row.kind }, { type: 'text', value: JSON.stringify(row.data) }, { type: 'integer', value: String(Date.now()) }]
+              }
+            };
+          });
+          var out = await sql(chunk);
+          var bad = out.find(function (x) { return x.type !== 'ok'; });
+          if (bad) throw new Error('تعذر حفظ البيانات');
+        }
       }
     };
   })();
